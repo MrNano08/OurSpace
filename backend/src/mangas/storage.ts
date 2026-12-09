@@ -22,11 +22,11 @@ export class MangaStorage {
   const f=await open(this.path(id,'part'),'wx',0o600);let bytes=0;
   try{for await(const raw of input){const b=Buffer.from(raw);bytes+=b.length;if(bytes>length)throw new BadRequestException('Tamaño inválido.');let at=0;while(at<b.length){const r=await f.write(b,at,b.length-at);at+=r.bytesWritten;}}if(bytes!==length)throw new BadRequestException('Subida incompleta.');await f.sync();}finally{await f.close();}
   if(kind==='pdf')return this.pdf(id);
-  try{const source=sharp(this.path(id,'part'),{limitInputPixels:32_000_000,failOn:'error',animated:false});const meta=await source.metadata();if(!['jpeg','png','webp'].includes(meta.format||'')||(meta.pages??1)>1)throw new Error();
+  try{const source=sharp(this.path(id,'part'),{limitInputPixels:0,failOn:'error',animated:false});const meta=await source.metadata();if(!['jpeg','png','webp'].includes(meta.format||'')||(meta.pages??1)>1)throw new Error();
    const output=source.rotate();if(kind==='cover')output.resize(480,720,{fit:'inside',withoutEnlargement:true});else output.resize(1920,12000,{fit:'inside',withoutEnlargement:true});
    const result=await output.webp(kind==='cover'?{quality:85,effort:3}:{lossless:true,effort:2}).toFile(this.path(id,'webp'));await chmod(this.path(id,'webp'),0o640);await rm(this.path(id,'part'));
    return {kind:kind==='cover'?'cover':'image',pages:1,width:result.width,height:result.height,bytes:result.size};
-  }catch{throw new BadRequestException('Usa JPG, JPEG, PNG o WebP estático válido, máximo 32 megapíxeles.');}
+  }catch{throw new BadRequestException('Usa JPG, JPEG, PNG o WebP estático válido.');}
  }
  private async pdf(id:string){
   const f=await open(this.path(id,'part'),constants.O_RDONLY|constants.O_NOFOLLOW);const h=Buffer.alloc(5);try{await f.read(h,0,5,0);}finally{await f.close();}if(h.toString()!=='%PDF-')throw new BadRequestException('No es un PDF válido.');

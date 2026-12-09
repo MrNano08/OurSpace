@@ -5,13 +5,13 @@ import { z } from 'zod';
 import { AuthRequest } from '../auth/auth.guard';
 import { parse,uuid,password } from '../common/validation';
 import { GalleryService } from './gallery.service';
-import { PhotoStorage,MAX_PHOTO_BYTES } from './storage';
+import { PhotoStorage } from './storage';
 import { PhotoUploadGate } from './upload-gate';
 @Controller('gallery')
 export class GalleryController {
   constructor(private readonly gallery:GalleryService,private readonly storage:PhotoStorage){}
   @Get() list(@Req()r:AuthRequest,@Query()raw:unknown){const b=parse(z.object({section:z.enum(['available','protected','upcoming','favorites','all']).default('available'),cursor:z.string().min(1).max(200).optional(),albumId:uuid.optional(),tag:z.string().trim().min(1).max(40).optional()}).strict(),raw);return this.gallery.list(r.user.id,b.section,b.cursor,b.albumId,b.tag);}
-  @Post() @UseInterceptors(PhotoUploadGate,FileInterceptor('file',{limits:{fileSize:MAX_PHOTO_BYTES,files:1,fields:1,fieldSize:16384,parts:2}}))
+  @Post() @UseInterceptors(PhotoUploadGate,FileInterceptor('file',{limits:{files:1,fields:1,fieldSize:16384,parts:2}}))
   upload(@Req()r:AuthRequest,@UploadedFile()file:Express.Multer.File|undefined,@Body()body:unknown){
     if(!file)throw new BadRequestException('Selecciona una foto.');
     const field=parse(z.object({metadata:z.string().max(16384)}).strict(),body);

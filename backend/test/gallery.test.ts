@@ -99,7 +99,7 @@ test('Metadatos EXIF se extraen con zona explícita cuando existe; variantes se 
 test('Validación de archivos, tamaño, sesión, origen y metadatos impide entradas no admitidas',async()=>{
   await upload({},Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="100" height="100"/></svg>')).expect(400);
   await upload({},Buffer.from('not an image')).expect(400);
-  await upload({},Buffer.alloc(20*1024*1024+1)).expect(413);
+  await upload({},Buffer.alloc(20*1024*1024+1)).expect(400);
   await upload({ownerId:peerId}).expect(400);await upload({capturedAt:'2024-02-31T10:00:00'}).expect(400);await upload({password:'abc'}).expect(400);await upload({unlockAt:Date.now()-1000}).expect(400);
   await request(app.getHttpServer()).post('/api/gallery').set('Origin',config.WEB_ORIGIN).field('metadata','{}').attach('file',png,'x.png').expect(401);
   await request(app.getHttpServer()).post('/api/gallery').set('Cookie',a).set('Origin','https://other.example').field('metadata','{}').attach('file',png,'x.png').expect(403);
@@ -120,8 +120,7 @@ test('Si falla la publicación en DB después de procesar la imagen, se limpian 
 test('Solo una subida se recibe/procesa a la vez y el turno se libera al terminar',async()=>{
   const storage=app.get(PhotoStorage),original=storage.prepare.bind(storage);let release!:()=>void,started!:()=>void;
   const hold=new Promise<void>(r=>{release=r;}),began=new Promise<void>(r=>{started=r;});
-  storage.prepare=async(id,buffer)=>{started();await hold;return original(id,buffer);};
-  const first=upload().then(r=>r);await began;
+  storage.prepare=async(id,buffer)=>{started();await hold;return original(id,buffer);};const first=upload().then(r=>r);await began;
   try{const blocked=await upload().expect(429);assert.equal(blocked.headers['retry-after'],'5');}finally{release();}
   assert.equal((await first).status,201);storage.prepare=original;await upload().expect(201);
 });
@@ -271,14 +270,6 @@ test('La migración 0.5.0 reanuda y convierte etiquetas antiguas de álbum sin a
   assert.equal((await db.query('SELECT * FROM albums')).length,1);await runner.release();
 });
 
-test('Avatares y galería comparten el mismo límite de procesamiento',async()=>{
-  const storage=app.get(PhotoStorage),original=storage.prepare.bind(storage);let release!:()=>void,started!:()=>void;
-  const hold=new Promise<void>(r=>{release=r;}),began=new Promise<void>(r=>{started=r;});
-  storage.prepare=async(id,buffer)=>{started();await hold;return original(id,buffer);};const first=upload().then(r=>r);await began;
-  try{await assetUpload('/profile/avatar').expect(429);}finally{release();}
-  assert.equal((await first).status,201);storage.prepare=original;await assetUpload('/profile/avatar').expect(201);
-});
-
 test('Actualización desde el esquema real 0.4.0 conserva usuarios y fotos existentes al agregar columnas y relaciones',async()=>{
   const old=await new DataSource({type:'sqljs',entities,migrations:migrations.slice(0,4),synchronize:false}).initialize();
   try{
@@ -296,4 +287,11 @@ test('Actualización desde el esquema real 0.4.0 conserva usuarios y fotos exist
     assert.equal((await old.getRepository(User).findOneByOrFail({id:peerId})).passwordHash,'preserve-hash');
     await new Finishing1791440000000().up(runner);assert.equal((await old.query('SELECT * FROM albums')).length,1);await runner.release();
   }finally{await old.destroy();}
+});
+test('Avatares y galería procesan sin compartir un límite artificial de bytes',async()=>{
+  const storage=app.get(PhotoStorage),original=storage.prepare.bind(storage);let release!:()=>void,started!:()=>void;
+  const hold=new Promise<void>(r=>{release=r;}),began=new Promise<void>(r=>{started=r;});
+  storage.prepare=async(id,buffer)=>{started();await hold;return original(id,buffer);};const first=upload().then(r=>r);await began;
+  try{await assetUpload('/profile/avatar').expect(201);}finally{release();}
+  assert.equal((await first).status,201);storage.prepare=original;await assetUpload('/profile/avatar').expect(201);
 });

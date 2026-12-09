@@ -18,6 +18,8 @@ export class Video {
   @Column('varchar',{length:120}) title!:string;
   @Column('text') description!:string;
   @Column('varchar',{length:36,nullable:true}) thumbnailId!:string|null;
+  @Column('boolean',{default:false}) thumbnailManual!:boolean;
+  @Column('varchar',{length:10,default:'mp4'}) originalExt!:string;
   @Column('integer') position!:number;
   @Column('double') duration!:number;
   @Column('double') bytes!:number;
@@ -52,5 +54,7 @@ export class VideoUpload {
   @Column('varchar',{length:64}) fingerprint!:string;
   @Column('double') bytes!:number;
   @Column('double') received!:number;
+  @Column('varchar',{length:24,default:'transfer'}) status!:string;
+  @Column('text',{nullable:true}) error!:string|null;
   @Column('double') updatedAt!:number;
 }

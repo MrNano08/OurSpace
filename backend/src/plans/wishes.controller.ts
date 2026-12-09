@@ -9,7 +9,6 @@ import { User,Notification } from '../database/entities';
 import { locked } from '../database/data-source';
 import { createAlert } from '../agenda/alerts';
 import { PhotoUploadGate } from '../gallery/upload-gate';
-import { MAX_PHOTO_BYTES } from '../gallery/storage';
 import { Wish,PrivateAsset } from './entities';
 import { AssetsService } from './assets.service';
 const fields={title:z.string().trim().min(1).max(120),notes:z.string().max(3000),url:z.string().trim().max(2000).refine(v=>{if(!v)return true;try{const u=new URL(v);return ['https:','http:'].includes(u.protocol)&&!u.username&&!u.password;}catch{return false;}},'Usa un enlace http o https sin credenciales'),priceCents:z.number().int().min(0).max(10000000000).nullable(),currency:z.enum(['CRC','USD'])};
@@ -37,7 +36,7 @@ export class WishesController {
     const w=await locked(em,Wish,'w').where('w.id = :id AND w.ownerId = :ownerId',{id,ownerId:r.user.id}).getOne();if(!w)throw new NotFoundException('Elemento no encontrado.');
     if(w.assetId)await em.update(PrivateAsset,{id:w.assetId},{deletedAt:Date.now()});await em.delete(Notification,{kind:'wish',resourceId:id});await em.remove(w);
   });return {ok:true};}
-  @Post(':id/photo') @UseInterceptors(PhotoUploadGate,FileInterceptor('file',{limits:{fileSize:MAX_PHOTO_BYTES,files:1,fields:0,parts:1}}))
+  @Post(':id/photo') @UseInterceptors(PhotoUploadGate,FileInterceptor('file',{limits:{files:1,fields:0,parts:1}}))
   async photo(@Req()r:AuthRequest,@Param('id')raw:string,@UploadedFile()file?:Express.Multer.File){
     const id=parse(uuid,raw);await this.detail(r,id);if(!file)throw new BadRequestException('Selecciona una imagen.');
     const assetId=randomUUID();await this.assets.storage.prepare(assetId,file.buffer,false);

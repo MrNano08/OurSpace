@@ -21,7 +21,7 @@ function WishForm({wish,kind,onClose,onSaved}:{wish?:Wish;kind:'experience'|'pur
   async function save(e:FormEvent){e.preventDefault();setBusy(true);setError('');setConflict(false);let detailsSaved=false;try{
     const priceCents=amount===''?null:Math.round(Number(amount)*100);if(priceCents!==null&&(!Number.isSafeInteger(priceCents)||priceCents<0||priceCents>10000000000))throw new Error('Revisa el precio.');
     let w=await api<Wish>('/wishes'+(record?'/'+record.id:''),record?'PATCH':'POST',{title,notes,url,priceCents,currency,...(record?{revision:record.revision,completed:record.completed}:{kind})});setRecord(w);detailsSaved=true;
-    if(file){if(file.size>20*1024*1024)throw new Error('La imagen supera 20 MiB.');const data=new FormData();data.append('file',file);w=await api<Wish>('/wishes/'+w.id+'/photo','POST',data);setRecord(w);}
+    if(file){const data=new FormData();data.append('file',file);w=await api<Wish>('/wishes/'+w.id+'/photo','POST',data);setRecord(w);}
     else if(removeImage&&w.assetId){w=await api<Wish>('/wishes/'+w.id+'/photo','DELETE');setRecord(w);}
     onSaved();onClose();
   }catch(e){setConflict(e instanceof ApiError&&e.status===409);setError((detailsSaved?'La idea quedó guardada, pero falta actualizar la imagen. ':'')+(e as Error).message);if(detailsSaved)onSaved();}finally{setBusy(false);}}
