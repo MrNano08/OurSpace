@@ -1,55 +1,27 @@
-# Mejoras multimedia y adaptable — 2026-12-09
+# Auditoría multimedia del 9 de diciembre de 2026
 
-## Diagnóstico inicial
-- Stack real: React 19/Vite 6, NestJS 11/Express, MariaDB/TypeORM, Sharp y FFmpeg/ffprobe opcional.
-- Git limpio en `main`. No existe `/srv/OurSpace`; el workspace actual es la fuente activa.
-- Vídeo actual: subida MP4 por bloques de 8 MiB, subida reanudable persistida en BD, preparación de faststart en servidor y entrega privada por Node/Nginx con Range.
-- Frontend de vídeo: el modal aborta tareas al cerrar/desmontar; la reanudación posterior selecciona el archivo de nuevo.
-- MKV no se admite: el controlador solo acepta `.mp4`, el almacenamiento exige MP4 H.264/AAC y solo prepara faststart.
-- Descargas: existe descarga protegida en reproductor/original, pero falta conservar nombre/extensión real y distinguir original/preparado.
-- Miniaturas: selección manual limitada a 8 MiB/40 MP y salida 960×540 recortable por CSS; no hay generación automática persistida.
-- Galería: límite backend de 20 MiB, 40 MP, un límite frontend de 30 imágenes y un gate que serializa una foto por proceso.
-- Visor de galería: carga foto actual, sin flechas previas/siguientes ni navegación por teclado/gesto.
-- Vídeo usa cards horizontales 16:9 (`frontend/src/styles/videos.css`) aunque el objetivo es póster 2:3.
-- Nginx: `client_max_body_size` de 21 MB para fotos y 9 MB por bloque de vídeo; video usa `X-Accel-Redirect`, API con buffering desactivado.
+## Alcance
 
-## Plan por etapas
-1. Documentar arquitectura y decisiones; añadir migraciones compatibles.
-2. Adaptar carátulas y layout móvil/escritorio.
-3. Persistir tareas de subida fuera de modales y añadir indicador/panel de progreso.
-4. Admitir MP4/MKV con ffprobe, remultiplexado/recodificación justificada y original conservado.
-5. Generar miniaturas automáticas una vez, respetando reemplazos manuales.
-6. Retirar límites artificiales de fotos, mantener procesamiento por bloque y mejorar visor.
-7. Ejecutar builds/tests y documentar bloqueos reales.
+La revisión partió del commit `f184e1b` y de los cambios locales posteriores. El proyecto usa React 19 y Vite con NestJS, Express y MariaDB mediante TypeORM. Se conservó la subida reanudable por bloques, la entrega privada y el protocolo existente de Ver juntos. Las comprobaciones locales usaron archivos sintéticos.
 
-## Decisiones
-- Pendiente de implementación.
+## Decisiones y regresiones corregidas
 
-## Cambios terminados
-- Migración aditiva de formatos y estados de vídeo.
-- MP4/MKV con ffprobe; remultiplexado/copia o conversión H.264/AAC justificada.
-- Original privado y descarga con nombre seguro; entrega preparada por Range.
-- Miniatura automática 2:3 al publicar y prioridad manual persistente.
-- Subidas MP4/MKV por bloques con fase de transferencia/procesamiento/error y indicador visible.
-- Carátulas verticales 2:3 y cuadrículas adaptables.
-- Límites artificiales de fotos retirados en galería, avatar, deseos y mangas; Sharp sin limitInputPixels fijo.
-- Visor de galería con flechas, posición y teclado en el visor restaurado.
+- Las carpetas usan portadas 2:3 en el listado y en la cabecera. Las miniaturas de video usan 16:9. Las imágenes existentes se recortan con CSS y siguen asociadas a sus registros.
+- El borrador guarda el objeto `File` en la pestaña. La transferencia sigue al minimizar o cambiar de vista. La preparación tiene estados consultables y se ejecuta de una en una. Un reinicio marca como interrumpidos los procesos que quedaron a mitad y permite reintentar desde los bytes confirmados.
+- FFprobe comprueba el contenedor. Se conservan los paquetes de las pistas compatibles y se convierten las restantes. El MP4 preparado y el original se almacenan por separado. La generación de miniaturas intenta evitar fotogramas oscuros y conserva las elecciones manuales.
+- Las descargas usan los nombres originales cuando fueron registrados, y una descarga de carpeta devuelve un ZIP64 sin compresión. Un MP4 histórico solo se sirve como original cuando coincide con el hash guardado. Si falta un archivo, la API falla antes de empezar el ZIP.
+- La galería recibe cada original en disco temporal privado, conserva los bytes y produce dos WebP. El lote sigue ante un error individual. El visor cruza páginas y recupera la edición, favoritos y detalles de las fotos que se habían perdido en los cambios previos.
+- El visor reutiliza los metadatos de la página de galería y solo pide el detalle cuando abre una foto ajena a esa página. En la biblioteca, las miniaturas se generan al publicar o mediante un proceso de mantenimiento para videos existentes.
 
-## Comprobaciones
-- `npm run build`: aprobado para backend y frontend.
-- `npm test`: ejecución realizada; quedan dos pruebas antiguas que esperan límites retirados (20 MiB/413 y gate compartido), además de pruebas existentes aprobadas. Deben actualizarse a 400/201 según el nuevo contrato.
-- `/srv/OurSpace`: no existe; no se utilizó.
+## Verificación
 
-## Pendientes reales
-- Añadir fixture pequeño MKV real y ejecutar remux/conversión con FFmpeg del entorno.
-- Ejecutar sincronización con dos navegadores reales.
-- Verificar gestos táctiles y anchos 360/390/768/1280/1920 visualmente.
-- Restaurar por completo el detalle avanzado del visor de galería si se requiere conservar edición y desbloqueo previos.
-- Actualizar las dos aserciones obsoletas de `backend/test/gallery.test.ts`.
+- `npm run build` comprueba TypeScript y genera los artefactos de ambos workspaces.
+- `npm test` ejecuta las pruebas con NestJS y una base SQL.js de pruebas. Resultado final de 132 pruebas aprobadas. Se añadieron regresiones para originales históricos, Matroska con pistas AAC y Opus, descargas originales, ZIP64, miniaturas automáticas y manuales y un JPEG sintético de más de 20 MiB y 40 megapíxeles.
+- Las pruebas en Chromium con NestJS y una instancia desechable de MariaDB cubrieron borrador, cierre accidental, navegación con un bloque en curso, MKV con MIME vacío, cancelación de un bloque en curso, geometría y desbordamiento de los diálogos a 360/390/768/1280 px y descargas con comparación de bytes. Dos sesiones probaron audio, reproducción, pausa, saltos, incorporación tardía y reconexión. La galería completó un lote con una foto corrupta y cruzó páginas con botones, teclado y un gesto táctil simulado.
+- Quedan por comprobar Nginx, TLS, permisos y volúmenes del servidor real, además de navegadores móviles físicos y los medios de la instalación.
 
-## Instalación y despliegue
-- Ejecutar `npm run db:migrate` antes de iniciar backend actualizado.
-- Instalar/verificar `ffmpeg` y `ffprobe` en producción.
-- Ajustar `VIDEO_STORAGE_DIR` y ruta Nginx `_private_videos/original/` si se usa entrega nginx.
-- Mantener `VIDEO_DOWNLOADS=true` solo si se desean descargas.
-- No reiniciar ni desplegar producción desde esta sesión.
+Los pasos de actualización están en [ACTUALIZAR.md](ACTUALIZAR.md). Los detalles de los flujos se encuentran en [VIDEOS.md](VIDEOS.md) y [GALERIA.md](GALERIA.md).
+
+## Revisión de la interfaz de Videos
+
+El backend usa resolución NodeNext y se comprobó con los compiladores TypeScript 5.9 y 6. La revisión de estilos mantuvo el recorte WebP y ajustó el buscador, las cabeceras, las filas, los controles táctiles, los enlaces de descarga y la legibilidad del reproductor.

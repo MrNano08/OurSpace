@@ -1,6 +1,6 @@
 import { Injectable,NestInterceptor,ExecutionContext,CallHandler,HttpException } from '@nestjs/common';
 import { finalize } from 'rxjs';
-// Acquire before multipart buffering. One upload per API process; callers retry explicitly.
+// Acquire before receiving the multipart body. One upload per API process; callers retry explicitly.
 @Injectable()
 export class PhotoUploadGate implements NestInterceptor {
   private busy=false;

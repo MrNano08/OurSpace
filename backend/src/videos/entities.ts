@@ -19,6 +19,8 @@ export class Video {
   @Column('text') description!:string;
   @Column('varchar',{length:36,nullable:true}) thumbnailId!:string|null;
   @Column('boolean',{default:false}) thumbnailManual!:boolean;
+  @Column('boolean',{default:false}) thumbnailAttempted!:boolean;
+  @Column('varchar',{length:255,nullable:true}) originalName!:string|null;
   @Column('varchar',{length:10,default:'mp4'}) originalExt!:string;
   @Column('integer') position!:number;
   @Column('double') duration!:number;

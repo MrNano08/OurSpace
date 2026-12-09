@@ -4,9 +4,9 @@
 
 **Fotos** muestra fotos sin contraseña cuya fecha de apertura ya llegó. **Con contraseña** conserva las protegidas, incluidas las que tu cuenta ya desbloqueó. **Próximamente** reúne las que tienen una fecha futura, con o sin contraseña. **Todas** reúne la colección y **Mis favoritas** muestra tu selección personal. Cada vista tiene páginas por cursor de 24 fotos, ordenadas por cuándo se agregaron; no se carga toda la colección en el navegador.
 
-Puedes seleccionar hasta 30 archivos por tanda. Se suben individualmente y en orden. Si uno falla, el formulario mantiene solo los pendientes para reintentar y muestra cuántos ya quedaron guardados. Una pérdida de respuesta de red después de guardar puede obligarte a comprobar la galería antes de reintentar ese archivo; no hay deduplicación por contenido en esta entrega.
+Puedes seleccionar varios archivos. Se suben individualmente y en orden. Si uno falla, se sigue con el resto y el formulario conserva los fallidos para reintentar. El visor cruza páginas con los botones, las flechas del teclado o un gesto horizontal sobre la imagen, siguiendo la sección, el álbum y la etiqueta activos. Una pérdida de respuesta de red después de guardar puede obligarte a comprobar la galería antes de reintentar ese archivo; no hay deduplicación por contenido en esta entrega.
 
-Se aceptan JPEG, PNG y WebP estáticos, hasta 20 MiB y 40 millones de píxeles por foto. HEIC/HEIF, RAW, TIFF, GIF, SVG y videos no están admitidos. Convierte los archivos no admitidos antes de subirlos. El tipo se comprueba leyendo la imagen, sin confiar únicamente en la extensión o el MIME del navegador.
+Se aceptan JPEG, PNG y WebP estáticos. HEIC/HEIF, RAW, TIFF, GIF, SVG y videos no están admitidos. Convierte los archivos no admitidos antes de subirlos. El tipo se comprueba leyendo la imagen, sin confiar únicamente en la extensión o el MIME del navegador.
 
 Los campos descripción, lugar, etiquetas y álbum son opcionales. El botón **Álbumes** permite crear, renombrar y eliminar tus álbumes; al eliminar uno, sus fotos se conservan sin álbum. Puedes filtrar por álbum y por una etiqueta completa. Los álbumes son por creador: dos personas pueden usar el mismo nombre en álbumes distintos. Puedes corregir estos detalles y la fecha de captura después de subir, si eres quien creó la foto. Se ocultan los campos vacíos.
 
@@ -42,13 +42,13 @@ Una foto normal/protegida genera un aviso interno genérico al incorporarse; una
 
 El backend acepta/procesa una sola subida a la vez por proceso; otra recibe HTTP 429 con indicación de reintento. Sharp usa concurrencia 1 y caché de 32 MiB. Esto no equivale a un límite total de RAM del proceso: la decodificación de imágenes también consume memoria. Se comprueba espacio libre antes de escribir, con margen de 100 MiB más tres veces el tamaño del original; no sustituye la monitorización del disco.
 
-El límite inicial es 10 000 fotos activas. Mantén una sola instancia de API con esta configuración: el control de subidas está en memoria del proceso. Antes de aumentar concurrencia o usar varias instancias, mide RAM, CPU, latencia y espacio en el servidor real y añade coordinación compartida. No se afirma haber medido el equipo del usuario.
+El original entrante se escribe en un directorio temporal privado antes de decodificarlo. Los límites efectivos dependen del espacio en el volumen temporal y en el almacenamiento privado, de los formatos admitidos por Sharp/libvips, de la memoria de decodificación y de los tiempos HTTP. La ubicación exacta de Nginx para `/api/gallery` desactiva el límite de cuerpo y el buffering del proxy. Mantén una sola instancia de API con esta configuración: el control de subidas está en memoria del proceso. Antes de aumentar concurrencia o usar varias instancias, mide RAM, CPU, latencia y espacio en el servidor real y añade coordinación compartida. No se afirma haber medido el equipo del usuario.
 
 Referencias de implementación: [constructor y límites de Sharp](https://sharp.pixelplumbing.com/api-constructor/), [salida de Sharp](https://sharp.pixelplumbing.com/api-output/), [lector EXIF exifr](https://github.com/MikeKovarik/exifr).
 
 ## Favoritos, álbumes y recuerdo diario
 
-Los favoritos son personales y persistentes. La otra persona no ve tu selección. Solo puedes marcar una foto a la que ya tienes acceso; como creador puedes marcar tus propias fotos futuras. El límite es el de la galería.
+Los favoritos son personales y persistentes. La otra persona no ve tu selección. Solo puedes marcar una foto a la que ya tienes acceso; como creador puedes marcar tus propias fotos futuras.
 
 Puedes crear hasta 200 álbumes por cuenta. Solo el creador renombra o elimina un álbum. Los álbumes ajenos se muestran únicamente si contienen alguna foto autorizada, y sus recuentos incluyen únicamente las fotos que puedes abrir. Filtrar por álbum o etiqueta tampoco confirma metadatos de una foto bloqueada. Se conserva la paginación por cursor.
 

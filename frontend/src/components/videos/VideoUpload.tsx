@@ -1,23 +1,32 @@
-import { useEffect,useRef,useState,type FormEvent } from 'react';
-import { api } from '../../services/api';
+import { useSyncExternalStore } from 'react';
+import { navigate } from '../../services/navigation';
 import { Modal,ErrorText } from '../Modal';
-import { type Catalog,type Upload,bytes } from './types';
-async function fingerprint(file:File){const a=new Uint8Array(await file.slice(0,1024*1024).arrayBuffer()),b=new Uint8Array(await file.slice(Math.max(0,file.size-1024*1024)).arrayBuffer());const joined=new Uint8Array(a.length+b.length);joined.set(a);joined.set(b,a.length);return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',joined)),v=>v.toString(16).padStart(2,'0')).join('');}
-export function VideoUpload({catalog,folderId,resume,onClose,onDone}:{catalog:Catalog;folderId:string|null;resume?:Upload;onClose:()=>void;onDone:()=>void}){
-  const [file,setFile]=useState<File|null>(null),[title,setTitle]=useState(resume?.title||''),[description,setDescription]=useState(resume?.description||''),[folder,setFolder]=useState(resume?.folderId??folderId??''),[busy,setBusy]=useState(false),[status,setStatus]=useState(''),[error,setError]=useState(''),[progress,setProgress]=useState(resume?resume.received/resume.bytes*100:0),[upload,setUpload]=useState<Upload|undefined>(resume);
-  const xhr=useRef<XMLHttpRequest|null>(null),stopped=useRef(false),live=useRef(true);
-  useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
-  useEffect(()=>{if(!busy)return;const warn=(e:BeforeUnloadEvent)=>{e.preventDefault();};window.addEventListener('beforeunload',warn);return()=>window.removeEventListener('beforeunload',warn);},[busy]);
-  function send(u:Upload,part:Blob){return new Promise<void>((resolve,reject)=>{const x=new XMLHttpRequest();xhr.current=x;x.open('PUT','/api/videos/uploads/'+u.id);x.withCredentials=true;x.timeout=180000;x.setRequestHeader('Content-Type','application/octet-stream');x.setRequestHeader('Upload-Offset',String(u.received));x.upload.onprogress=e=>{if(live.current)setProgress((u.received+e.loaded)/u.bytes*100);};x.onload=()=>{if(x.status>=200&&x.status<300)resolve();else{let message='No se pudo guardar el bloque. Reanuda la subida.';try{message=JSON.parse(x.responseText).message||message;}catch{}reject(new Error(message));}};x.onerror=()=>reject(new Error('La conexión se interrumpió. Puedes reanudar desde el último bloque confirmado.'));x.ontimeout=x.onerror;x.onabort=()=>reject(new Error('Subida pausada. Puedes reanudarla o cancelarla desde el catálogo.'));x.send(part);});}
-  async function submit(e:FormEvent){e.preventDefault();setError('');setBusy(true);stopped.current=false;try{
-    let u=upload?await api<Upload>('/videos/uploads/'+upload.id):undefined;
-    if(!u||u.received<u.bytes){if(!file)throw new Error('Selecciona el archivo MP4 original.');if(file.size>catalog.maxBytes)throw new Error('El archivo supera el límite de '+bytes(catalog.maxBytes));if(!/\.mp4$/i.test(file.name))throw new Error('Selecciona un archivo .mp4 o .mkv.');setStatus('Comprobando el archivo…');const fp=await fingerprint(file);
-      if(u&&(u.bytes!==file.size||u.filename!==file.name||u.lastModified!==file.lastModified||u.fingerprint!==fp))throw new Error('Este archivo no coincide con la subida pendiente. Selecciona el mismo original.');
-      if(!u){u=await api<Upload>('/videos/uploads','POST',{title,description,folderId:folder||null,filename:file.name,bytes:file.size,lastModified:file.lastModified,fingerprint:fp});if(live.current)setUpload(u);}
-      while(u.received<u.bytes){if(stopped.current)throw new Error('Subida pausada.');setStatus('Subiendo…');const end=Math.min(u.received+catalog.chunkBytes,u.bytes);await send(u,file.slice(u.received,end));u={...u,received:end};if(live.current){setUpload(u);setProgress(end/u.bytes*100);}}
-    }
-    if(stopped.current)throw new Error('Subida pausada.');setStatus('Validando formato, duración e inicio rápido. Puede tardar unos minutos…');const result=await api<{id:string;duplicate?:boolean}>('/videos/uploads/'+u!.id+'/finish','POST');if(live.current){if(result.duplicate)window.alert('Este MP4 ya estaba en la biblioteca. Se conservó el video existente sin duplicarlo.');onDone();}
-  }catch(e){if(live.current)setError((e as Error).message);}finally{if(live.current)setBusy(false);}}
-  function close(){onClose();}
-  return <Modal title={resume?'Reanudar video':'Agregar video'} onClose={close}><form className="form-stack" onSubmit={e=>void submit(e)}><p className="muted">MP4 o MKV. El servidor conserva el original y prepara una versión MP4 compatible sin reducir resolución ni calidad salvo conversión técnica necesaria.</p>{(!upload||upload.received<upload.bytes)&&<label>Archivo MP4 o MKV<input type="file" accept=".mp4,.mkv,video/mp4,video/x-matroska" disabled={busy} onChange={e=>{const f=e.target.files?.[0]||null;setFile(f);if(f&&!title)setTitle(f.name.replace(/\.(mp4|mkv)$/i,'').slice(0,120));}} required/></label>}<label>Título<input value={title} maxLength={120} required disabled={busy||!!upload} onChange={e=>setTitle(e.target.value)}/></label><label>Descripción<textarea value={description} maxLength={5000} disabled={busy||!!upload} onChange={e=>setDescription(e.target.value)}/></label><label>Carpeta<select value={folder} disabled={busy||!!upload} onChange={e=>setFolder(e.target.value)}><option value="">Sin carpeta</option>{catalog.folders.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}</select></label><progress aria-label="Progreso de subida" max={100} value={progress}/><p role="status">{progress.toFixed(1)} % · {status||'Listo para comenzar'}</p><ErrorText text={error}/><div className="video-actions"><button className="primary" disabled={busy}>{busy?'Procesando…':upload?'Continuar':'Subir video'}</button><button className="secondary" type="button" onClick={close}>{busy?(status.startsWith('Validando')?'Minimizar · sigue procesando':'Minimizar · sigue subiendo'):'Cerrar'}</button></div></form></Modal>;
+import { type Catalog,bytes } from './types';
+import { cancelVideoTransfer,editVideoDraft,getVideoDraft,resetVideoDraft,startVideoTransfer,subscribeVideoDraft,useVideoDraft } from './upload-state';
+
+export function VideoUploadShortcut(){
+  const draft=useVideoDraft();
+  if(!draft.busy&&!draft.upload&&!draft.file&&!draft.title&&!draft.description&&!draft.folderSelected)return null;
+  return <div className="video-upload-indicator"><button className="secondary" onClick={()=>navigate('videos',{upload:'1'})}>
+    {draft.busy?`${draft.status} · ${Math.floor(draft.progress)} %`:'Abrir subida de video'}
+  </button></div>;
+}
+
+export function VideoUpload({catalog,onClose,onCancelled}:{catalog:Catalog;onClose:()=>void;onCancelled:()=>void}){
+  const {file,title,description,folder,busy,processing,status,error,progress,upload}=useSyncExternalStore(subscribeVideoDraft,getVideoDraft);
+  async function cancel(){
+    if(window.confirm('¿Cancelar la transferencia y eliminar el archivo parcial?')&&await cancelVideoTransfer())onCancelled();
+  }
+  function discard(){
+    if(window.confirm('¿Descartar el borrador y borrar la selección conservada?')){resetVideoDraft();onClose();}
+  }
+  return <Modal title={upload?'Reanudar video':'Agregar video'} dismissible={false} onClose={onClose} closeLabel="Minimizar"><form className="form-stack video-upload-form" onSubmit={e=>{e.preventDefault();startVideoTransfer(catalog);}}>
+    <p className="muted">El servidor conserva el original MP4 o MKV. Las pistas incompatibles se convierten para reproducirlas en el navegador.</p>
+    {(!upload||upload.received<upload.bytes)&&<label>Archivo MP4 o MKV{file&&<span className="field-help">Conservado · {file.name} · {bytes(file.size)}</span>}<input type="file" accept=".mp4,.mkv,video/mp4,video/x-matroska,video/matroska,application/octet-stream" disabled={busy} onChange={e=>{const selected=e.target.files?.[0];if(selected)editVideoDraft({file:selected,title:title||selected.name.replace(/\.(mp4|mkv)$/i,'').slice(0,120)});}}/></label>}
+    <label>Título<input value={title} maxLength={120} required disabled={busy||!!upload} onChange={e=>editVideoDraft({title:e.target.value})}/></label>
+    <label>Descripción<textarea value={description} maxLength={5000} disabled={busy||!!upload} onChange={e=>editVideoDraft({description:e.target.value})}/></label>
+    <label>Carpeta<select value={folder} disabled={busy||!!upload} onChange={e=>editVideoDraft({folder:e.target.value,folderSelected:true})}><option value="">Sin carpeta</option>{catalog.folders.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}</select></label>
+    <progress aria-label="Progreso de transferencia" max={100} value={progress}/><p role="status">{progress.toFixed(1)} % · {status||'Listo para comenzar'}</p><ErrorText text={error}/>
+    <div className="video-actions"><button className="primary" disabled={busy}>{busy?(processing?'Procesando…':'Transfiriendo…'):upload?'Continuar':'Subir video'}</button><button className="secondary" type="button" onClick={onClose}>Minimizar</button>{(upload||busy)&&!processing&&<button className="danger" type="button" onClick={()=>void cancel()}>Cancelar transferencia</button>}{!busy&&!upload&&<button className="text-button" type="button" onClick={discard}>Descartar borrador</button>}</div>
+  </form></Modal>;
 }

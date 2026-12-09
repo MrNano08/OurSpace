@@ -51,11 +51,10 @@ export class GalleryService {
     const more=rows.length>24,items=rows.slice(0,24);const last=items.at(-1);
     return {items:items.map(p=>this.present(p,userId,p.ownerId===userId||p.targetId===userId&&(p.unlockAt===null||p.unlockAt<=now)&&(p.passwordHash===null||(p as Photo&{access?:PhotoAccess}).access?.unlocked===true),Boolean((p as Photo&{savedFavorite?:PhotoFavorite}).savedFavorite))),nextCursor:more&&last?Buffer.from(JSON.stringify([last.createdAt,last.id])).toString('base64url'):null};
   }
-  async upload(user:User,buffer:Buffer,raw:unknown){
+  async upload(user:User,input:Buffer|string,raw:unknown){
     const b=parse(uploadSchema,raw);if(b.unlockAt!==null&&b.unlockAt<=Date.now())throw new BadRequestException('La fecha para abrir debe estar en el futuro.');
-    if(await this.db.getRepository(Photo).countBy({deletedAt:IsNull()})>=10000)throw new BadRequestException('La galería llegó a su límite de 10 000 fotos.');
     const id=randomUUID(),passwordHash=b.password===null?null:await hashPassword(b.password);
-    const stored=await this.storage.prepare(id,buffer);
+    const stored=await this.storage.prepare(id,input);
     try{return await this.db.transaction(async em=>{
       await locked(em,User,'u').where('u.id = :id',{id:user.id}).getOneOrFail();
       const album=await albumFor(em,user.id,b.album);

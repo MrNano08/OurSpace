@@ -1,4 +1,4 @@
-# Videos · Nuestro espacio 0.7.0
+# Videos · Nuestro espacio
 
 Para Ver juntos, faststart y actualización desde 0.6.0: [VER_JUNTOS.md](VER_JUNTOS.md).
 
@@ -9,15 +9,25 @@ Se integra con NestJS, React, TypeORM/MariaDB, sesiones y los dos perfiles exist
 En escritorio aparece **Videos**; en móvil, **Más → Mis videos**. Usa el contenedor, márgenes y componentes de la aplicación. Los estilos nuevos están en `videos.css`; solo se añade desplazamiento interno a la navegación existente para acomodar la nueva pestaña en tabletas. `app.css` no se modificó.
 
 1. Crea una carpeta con nombre, descripción y posición; agrega su imagen con **Portada**.
-2. Abre la carpeta y pulsa **Video**. El destino se selecciona automáticamente.
-3. Selecciona un MP4, título y descripción. Se agrega al final después de validarse.
+2. Abre la carpeta y pulsa **Agregar video**. El destino se selecciona automáticamente.
+3. Selecciona un MP4 o MKV, título y descripción. La transferencia sigue por bloques confirmados al minimizar o cambiar de vista. Después, el servidor valida y prepara el archivo antes de publicarlo.
 4. Usa flechas arriba/abajo, arrastrar y soltar en escritorio o **Editar / mover → Posición** para organizarlo. Desde ese mismo formulario puedes cambiarlo de carpeta o dejarlo sin carpeta.
-5. Agrega la miniatura con **Miniatura**. Las imágenes se convierten a WebP sin metadatos; los flujos de vídeo/audio no se recodifican; faststart puede reordenar el contenedor MP4.
+5. Agrega la miniatura con **Miniatura**. Las portadas de carpetas se guardan como WebP 2:3 y las miniaturas de videos como WebP 16:9. Si ya existe una imagen, el contenedor recorta su encuadre sin deformarla. La miniatura manual tiene prioridad sobre la automática.
 6. El otro perfil puede reproducir, continuar y marcar favoritos. Cada uno conserva su progreso.
 
 El buscador encuentra carpetas por nombre/descripción y videos por título/descripción, indicando su carpeta. Hay tarjetas de carpetas, favoritos y **Continuar viendo**. Las listas muestran 24 videos por tanda. **Continuar carpeta** selecciona el último video empezado y pendiente; si no hay ninguno, el primer no completado; si todos están completos, vuelve al primero.
 
 El reproductor HTML5 ofrece controles nativos, tiempo restante, pantalla completa, anterior/siguiente, lista ordenada y preferencia de reproducción automática por perfil/navegador. El navegador puede exigir pulsar reproducir. El progreso se guarda cada 15 segundos, al pausar, cambiar, salir de la vista y cuando el navegador permite notificar que la página se oculta/cierra. Se marca completado al alcanzar 95 % o el final; **Desde el inicio** reinicia tiempo y estado. Se guarda en la base para continuar entre dispositivos.
+
+## Procesamiento y descargas
+
+La carga de video envía metadatos JSON y bloques binarios de hasta 8 MiB. La extensión se valida sin distinguir mayúsculas y el servidor comprueba el contenedor con ffprobe. Conserva el archivo original y una versión MP4 reproducible. H.264 de 8 bits 4:2:0 y AAC se copian cuando es posible. Las pistas incompatibles se convierten a H.264/AAC con pérdida, conservando la resolución de video y añadiendo como máximo un píxel de margen por eje si la dimensión es impar. La versión reproducible mantiene las pistas de audio y omite pistas de subtítulos y adjuntos. Ambas sesiones de Ver juntos usan esa misma versión.
+
+La preparación se ejecuta de una en una. **Minimizar** conserva el borrador y el objeto `File` en la pestaña. La aplicación muestra transferencia, procesamiento y disponibilidad. Si la página se cierra o el proceso se reinicia, las subidas incompletas pueden reanudarse desde el último bloque confirmado seleccionando el mismo archivo. El servidor conserva los parciales durante siete días. El temporizador de miniaturas procesa de una en una las antiguas que faltan sin regenerar las ya elegidas manualmente.
+
+Con `VIDEO_DOWNLOADS=true`, ambos perfiles pueden descargar originales y carpetas. Los ZIP se transmiten sin compresión y usan ZIP64. La API comprueba los videos y archivos antes de empezar el ZIP. Las carpetas vacías se indican en la interfaz y un original ausente genera un error antes de enviar el ZIP. Para MP4 históricos solo se recupera el original desde el archivo de reproducción cuando coincide con el SHA-256 guardado. Cuando no se guardó el nombre de origen se usa el título. Un original histórico que se perdió al remultiplexar requiere restauración desde respaldo.
+
+La entrega de originales y ZIP pasa por Node. Nginx puede servir la versión reproducible y el WebP mediante redirección interna. El directorio privado de originales requiere acceso solo para el backend.
 
 ## Datos y orden
 
@@ -61,7 +71,7 @@ Desde 0.7.0, el servidor prepara automáticamente los MP4 H.264/AAC nuevos que n
 ffmpeg -i entrada.mp4 -map 0:v:0 -map '0:a:0?' -c copy -movflags +faststart salida.mp4
 ```
 
-El comando copia los flujos; no convierte códecs incompatibles. No sobrescribe el original. Si el material usa HEVC u otro códec, conviértelo fuera del servidor antes de subirlo. Un archivo de dos horas puede exceder 20 GiB según su bitrate; ajusta el límite solo si hay espacio suficiente.
+El comando copia los flujos; no convierte códecs incompatibles. No sobrescribe el original. La preparación del servidor convierte códecs incompatibles. Si prefieres elegir los ajustes de conversión, puedes preparar el MP4 en tu computadora. Un archivo de dos horas puede exceder 20 GiB según su bitrate; ajusta el límite solo si hay espacio suficiente.
 
 ## Configuración
 
@@ -146,7 +156,7 @@ La ruta `/_private_videos/media/UUID.mp4` abierta directamente debe devolver 404
 ## Verificación pendiente y límites
 
 - Este ZIP no instala ni actualiza tu Debian. No se accedió a tu servidor ni a sus datos.
-- Las pruebas automatizadas usan SQL.js y archivos temporales. El bloqueo real y las migraciones DDL deben validarse en una copia MariaDB antes de actualizar los únicos datos.
+- Las pruebas automatizadas usan SQL.js y archivos temporales. El flujo en navegador y las migraciones se ejecutaron también sobre una instancia MariaDB desechable. Los datos reales requieren su respaldo antes de migrar.
 - Confirmar Nginx real, HTTP Range a través de TLS/proxy, permisos, límites, `systemd` y montaje del HDD.
 - Prueba real en Android/iOS y navegador de la otra persona; autoplay y cierre de pestañas dependen del navegador.
 - La prueba sintética de más de dos horas valida duración y formato, no dos horas de reproducción sostenida ni un archivo de múltiples GiB.

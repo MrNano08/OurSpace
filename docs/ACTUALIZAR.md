@@ -1,3 +1,53 @@
+# Actualizar la instalación existente con la revisión multimedia
+
+Confirma primero la rama y las rutas efectivas de systemd y Nginx. Usa el usuario de MariaDB de la instalación y las rutas privadas que usa el backend. Ten accesible la revisión aprobada en la rama que vas a instalar. Respalda el archivo de configuración, la base y los medios antes de migrar. Para un respaldo consistente, detén la API durante la copia.
+
+```bash
+cd /srv/OurSpace
+git status --short
+git branch --show-current
+sudo systemctl show nuestro-espacio -p WorkingDirectory -p ExecStart -p EnvironmentFiles
+ffmpeg -version
+ffprobe -version
+
+sudo systemctl stop nuestro-espacio
+(
+  set -e
+  umask 077
+  respaldo=$(mktemp -d "$HOME/ourspace-antes.XXXXXXXX")
+  cp backend/.env "$respaldo/backend.env"
+  git rev-parse HEAD > "$respaldo/revision.txt"
+  mariadb-dump -h 127.0.0.1 -u USUARIO_BD -p --single-transaction ourspace > "$respaldo/ourspace.sql"
+  sudo tar -czf - -- /RUTA/PRIVADA/GALERIA /RUTA/PRIVADA/VIDEOS > "$respaldo/medios.tar.gz"
+  test -s "$respaldo/ourspace.sql"
+  tar -tzf "$respaldo/medios.tar.gz" >/dev/null
+  printf 'Respaldo en %s\n' "$respaldo"
+)
+```
+
+Incluye el almacenamiento privado de otros módulos si comparte la instalación y queda fuera de esas dos rutas. Conserva una copia de la configuración activa de Nginx antes de editarla. Continúa solo después de verificar el respaldo. Integra el bloque exacto `location = /api/gallery` de [deploy/nginx.conf](../deploy/nginx.conf) en el sitio HTTPS activo y conserva su dominio, sus certificados, su raíz y su alias de video privados. Para habilitar descargas y Ver juntos, revisa según corresponda `VIDEO_DOWNLOADS=true` y `WATCH_TOGETHER_ENABLED=true` en el entorno del servicio.
+
+```bash
+git pull --ff-only origin main
+(
+  set -e
+  umask 022
+  npm ci
+  npm run build
+  npm run db:migrate
+)
+sudo nginx -t
+sudo systemctl reload nginx
+sudo systemctl start nuestro-espacio
+sudo systemctl status nuestro-espacio --no-pager
+```
+
+Ejecuta los bloques por separado y detente ante cualquier error. La migración añade el nombre original y el estado de generación de miniatura a los videos. Si la instalación todavía no tiene la migración de formatos, se aplica primero. Omite `db:seed` en esta actualización. El permiso público de compilación se aplica al build en su subshell. Si Nginx devuelve 403, comprueba la lectura de `frontend/dist/index.html` y el permiso de paso por sus directorios con el usuario de Nginx. Mantén los permisos privados de originales y respaldos.
+
+Comprueba con los dos perfiles una descarga y un ZIP, una foto grande, un MP4 existente y un MKV representativo con audio en Ver juntos. Valida que las rutas internas de Nginx permanezcan inaccesibles directamente.
+
+---
+
 > **Actualización a 0.6.0:** sigue primero [VIDEOS.md](VIDEOS.md), que añade la sexta migración, ffprobe, almacenamiento y Nginx para videos. Los pasos siguientes documentan la actualización histórica a 0.5.0.
 
 # Actualizar de 0.4.0 a 0.5.0 (también admite versiones anteriores)

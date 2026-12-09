@@ -295,3 +295,19 @@ test('Avatares y galería procesan sin compartir un límite artificial de bytes'
   try{await assetUpload('/profile/avatar').expect(201);}finally{release();}
   assert.equal((await first).status,201);storage.prepare=original;await assetUpload('/profile/avatar').expect(201);
 });
+
+test('Una foto válida supera los antiguos topes de 20 MiB y 40 megapíxeles',async()=>{
+  const image=await sharp({create:{width:6400,height:6400,channels:3,background:'#bcc9ae'}}).jpeg().toBuffer();
+  const segment=Buffer.alloc(65537);
+  segment.writeUInt16BE(0xffef,0); // Segmento de aplicación JPEG que el decodificador puede ignorar.
+  segment.writeUInt16BE(65535,2);
+  const original=Buffer.concat([image.subarray(0,2),...Array<Buffer>(330).fill(segment),image.subarray(2)]);
+  assert.ok(original.length>20*1024**2);
+  const response=await request(app.getHttpServer()).post('/api/gallery').set('Cookie',a)
+    .set('Origin',config.WEB_ORIGIN).field('metadata','{}').attach('file',original,{filename:'grande.jpg',contentType:'image/jpeg'}).expect(201);
+  const photo=response.body;
+  assert.deepEqual([photo.width,photo.height,photo.bytes],[6400,6400,original.length]);
+  assert.deepEqual(await readFile(join(dir,photo.id,'original')),original);
+  const medium=await sharp(await readFile(join(dir,photo.id,'medium.webp'))).metadata();
+  assert.deepEqual([medium.width,medium.height],[1800,1800]);
+});

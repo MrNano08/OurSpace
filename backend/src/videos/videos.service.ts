@@ -9,12 +9,19 @@ import { User } from '../database/entities';
 import { locked } from '../database/data-source';
 import { VideoCatalog,VideoFolder,Video,VideoProgress,VideoFavorite,VideoUpload } from './entities';
 import { VideoStorage,CHUNK } from './storage';
+type ProcessingJob={userId:string;expires:number;status:'processing'|'available'|'error';id?:string;duplicate?:boolean;error?:string};
 @Injectable()
 export class VideosService implements OnModuleInit,OnModuleDestroy {
-  private timer?:ReturnType<typeof setInterval>;private cleaning=false;private finishing=new Set<string>();private logger=new Logger('Videos');
+  private timer?:ReturnType<typeof setInterval>;private thumbnailTimer?:ReturnType<typeof setInterval>;private cleaning=false;private finishing=new Set<string>();private logger=new Logger('Videos');
   constructor(private readonly db:DataSource,@Inject(CONFIG)readonly config:Config,readonly storage:VideoStorage){}
-  onModuleInit(){if(this.config.NODE_ENV==='test')return;this.timer=setInterval(()=>void this.maintain().catch(()=>this.logger.warn('Se reintentará la limpieza de videos.')),3600000);this.timer.unref();}
-  onModuleDestroy(){if(this.timer)clearInterval(this.timer);}
+  async onModuleInit(){
+    if(this.config.NODE_ENV==='test')return;
+    await this.db.getRepository(VideoUpload).update({status:'processing'},{status:'error',error:'El servidor se reinició. Puedes reintentar la preparación.'});
+    this.timer=setInterval(()=>void this.maintain().catch(()=>this.logger.warn('Se reintentará la limpieza de videos.')),3600000);
+    this.thumbnailTimer=setInterval(()=>void this.backfillThumbnail().catch(()=>this.logger.warn('Se reintentará la miniatura pendiente.')),60000);
+    this.timer.unref();this.thumbnailTimer.unref();
+  }
+  onModuleDestroy(){clearInterval(this.timer);clearInterval(this.thumbnailTimer);}
   canAdmin(user:User){return (this.config.VIDEO_ADMIN_SLUGS??'ronaldo').split(',').includes(user.slug);}
   admin(user:User){if(!this.canAdmin(user))throw new ForbiddenException('Este perfil no puede administrar los videos.');}
   async transaction<T>(action:(em:EntityManager)=>Promise<T>,revision?:number){return this.db.transaction(async em=>{
@@ -28,7 +35,7 @@ export class VideosService implements OnModuleInit,OnModuleDestroy {
     return this.db.transaction(async em=>{const [folders,videos,progress,favorites,catalog]=await Promise.all([
       em.find(VideoFolder,{order:{position:'ASC',id:'ASC'}}),em.find(Video,{order:{position:'ASC',id:'ASC'}}),em.findBy(VideoProgress,{userId:user.id}),em.findBy(VideoFavorite,{userId:user.id}),em.findOneByOrFail(VideoCatalog,{id:1})]);
       const p=new Map(progress.map(x=>[x.videoId,x])),f=new Set(favorites.map(x=>x.videoId));return {revision:catalog.revision,canAdmin:this.canAdmin(user),downloads:this.config.VIDEO_DOWNLOADS==='true',watchTogether:this.config.WATCH_TOGETHER_ENABLED==='true',maxBytes:this.config.VIDEO_MAX_BYTES??20*1024**3,chunkBytes:CHUNK,
-        folders:folders.map(x=>({...x,count:videos.filter(v=>v.folderId===x.id).length})),videos:videos.map(({sha256,...v})=>({...v,progress:p.get(v.id)||null,favorite:f.has(v.id)}))};});
+        folders:folders.map(x=>({...x,count:videos.filter(v=>v.folderId===x.id).length})),videos:videos.map(({sha256,thumbnailAttempted,...v})=>({...v,progress:p.get(v.id)||null,favorite:f.has(v.id)}))};});
   }
   async createFolder(data:{name:string;description:string;position?:number}){return this.transaction(async em=>{
     const rows=await em.find(VideoFolder,{order:{position:'ASC'}});const now=Date.now();const folder=em.create(VideoFolder,{id:randomUUID(),name:data.name,description:data.description,coverId:null,position:rows.length+1,createdAt:now,updatedAt:now});rows.splice(Math.min((data.position??rows.length+1)-1,rows.length),0,folder);
@@ -51,8 +58,8 @@ export class VideosService implements OnModuleInit,OnModuleDestroy {
     for(let i=0;i<rows.length;i++){rows[i].position=i+1;await em.save(rows[i]);}if(old!==data.folderId)await this.normalize(em,old);return {ok:true};
   },data.revision);}
   async deleteVideo(id:string,revision:number){await this.transaction(async em=>{const v=await em.findOneBy(Video,{id});if(!v)throw new NotFoundException();await em.delete(Video,id);await this.normalize(em,v.folderId);},revision);await this.maintain();return {ok:true};}
-  async image(kind:'folder'|'video',id:string,buffer?:Buffer){const imageId=buffer?randomUUID():null;if(buffer)await this.storage.image(imageId!,buffer);
-    try{await this.transaction(async em=>{if(kind==='folder'){if(!await em.existsBy(VideoFolder,{id}))throw new NotFoundException();await em.update(VideoFolder,id,{coverId:imageId,updatedAt:Date.now()});}else {if(!await em.existsBy(Video,{id}))throw new NotFoundException();await em.update(Video,id,{thumbnailId:imageId,thumbnailManual:!!buffer,updatedAt:Date.now()});}});}catch(e){if(imageId)await this.storage.remove(imageId,'webp');throw e;}await this.maintain();return {ok:true};
+  async image(kind:'folder'|'video',id:string,buffer?:Buffer){const imageId=buffer?randomUUID():null;if(buffer)await this.storage.image(imageId!,buffer,kind);
+    try{await this.transaction(async em=>{if(kind==='folder'){if(!await em.existsBy(VideoFolder,{id}))throw new NotFoundException();await em.update(VideoFolder,id,{coverId:imageId,updatedAt:Date.now()});}else {if(!await em.existsBy(Video,{id}))throw new NotFoundException();await em.update(Video,id,{thumbnailId:imageId,thumbnailManual:!!buffer,thumbnailAttempted:true,updatedAt:Date.now()});}});}catch(e){if(imageId)await this.storage.remove(imageId,'webp');throw e;}await this.maintain();return {ok:true};
   }
   async imageExists(id:string){if(!await this.db.getRepository(VideoFolder).existsBy({coverId:id})&&!await this.db.getRepository(Video).existsBy({thumbnailId:id}))throw new NotFoundException();}
   async video(id:string){const v=await this.db.getRepository(Video).findOneBy({id});if(!v)throw new NotFoundException('Video no encontrado.');return v;}
@@ -80,24 +87,77 @@ export class VideosService implements OnModuleInit,OnModuleDestroy {
     });
   }
   async cancel(id:string,userId:string){await this.db.transaction(async em=>{const u=await locked(em,VideoUpload,'u').where('u.id = :id AND u.userId = :userId',{id,userId}).getOne();if(!u)throw new NotFoundException();if(this.finishing.has(id))throw new ConflictException('Espera a que termine la validación.');await em.delete(VideoUpload,id);});await this.storage.remove(id,'part');return {ok:true};}
+  private jobs=new Map<string,ProcessingJob>();
+  async queueFinish(id:string,userId:string){
+    const previous=this.jobs.get(id);
+    if(previous?.userId===userId&&previous.status!=='error')return previous.status;
+    const upload=await this.upload(id,userId);
+    if(upload.received!==upload.bytes)throw new BadRequestException('La subida todavía no está completa.');
+    if(this.finishing.size)throw new ConflictException('Hay otro video procesándose. Reintenta en un momento.');
+    for(const [key,job] of this.jobs)if(job.expires<Date.now()&&job.status!=='processing')this.jobs.delete(key);
+    const job:ProcessingJob={userId,status:'processing',expires:Infinity};
+    this.jobs.set(id,job);
+    void this.finish(id,userId).then(result=>{
+      Object.assign(job,result,{status:'available'});
+    }).catch(error=>{
+      job.status='error';
+      job.error=error instanceof BadRequestException?error.message:'No se pudo procesar el video. Puedes reintentar.';
+    }).finally(()=>{job.expires=Date.now()+3600000;});
+    return job.status;
+  }
+  finishStatus(id:string,userId:string){
+    const job=this.jobs.get(id);
+    if(!job||job.userId!==userId)throw new NotFoundException('El servidor ya no tiene este proceso. Consulta las subidas pendientes.');
+    const {status,id:videoId,duplicate,error}=job;
+    return {status,id:videoId,duplicate,error};
+  }
   async finish(id:string,userId:string){
-    const existing=await this.db.getRepository(Video).findOneBy({id});if(existing)return {id:existing.id};
     if(this.finishing.size)throw new ConflictException('Hay otro video procesándose. Reintenta en un momento.');this.finishing.add(id);
     try{
+      const existing=await this.db.getRepository(Video).findOneBy({id});
+      if(existing)return {id:existing.id};
       const u=await this.upload(id,userId);if(u.received!==u.bytes)throw new BadRequestException('La subida todavía no está completa.');
       await this.db.getRepository(VideoUpload).update({id,userId},{status:'processing',error:null,updatedAt:Date.now()});
       try{await stat(this.storage.path(id,'part'));}catch{await rename(this.storage.path(id,'mp4'),this.storage.path(id,'part'));}
       const ext=/\.mkv$/i.test(u.filename)?'mkv':'mp4';
       const prepared=await this.storage.prepare(id,u.bytes,ext),info=prepared.info;
+      const thumbId=randomUUID();
+      const thumbnailId=await this.storage.thumbnail(thumbId,prepared.path,info.duration)?thumbId:null;
+      try{
       const result=await this.transaction(async em=>{const current=await locked(em,VideoUpload,'u').where('u.id = :id AND u.userId = :userId',{id,userId}).getOne();if(!current)throw new NotFoundException();await this.folder(em,current.folderId);
         const duplicate=await em.findOneBy(Video,{sha256:info.sha256});if(duplicate){await em.delete(VideoUpload,id);return {id:duplicate.id,duplicate:true};}
-        await this.storage.preserveOriginal(id,ext);await chmod(prepared.path,0o640);await rename(prepared.path,this.storage.path(id,'mp4'));
-        const thumbId=randomUUID();let thumbnailId:string|null=null;if(await this.storage.thumbnail(thumbId,this.storage.path(id,'mp4'),info.duration))thumbnailId=thumbId;
-        const now=Date.now();await em.save(Video,{id,folderId:current.folderId,title:current.title,description:current.description,thumbnailId,thumbnailManual:false,originalExt:ext,position:await em.countBy(Video,{folderId:current.folderId??IsNull()})+1,...info,createdAt:now,updatedAt:now});await em.delete(VideoUpload,id);return {id};
+        await this.storage.preserveOriginal(id,ext,u.bytes);await chmod(prepared.path,0o640);await rename(prepared.path,this.storage.path(id,'mp4'));
+        const now=Date.now();await em.save(Video,{id,folderId:current.folderId,title:current.title,description:current.description,thumbnailId,thumbnailManual:false,thumbnailAttempted:true,originalExt:ext,originalName:current.filename,position:await em.countBy(Video,{folderId:current.folderId??IsNull()})+1,...info,createdAt:now,updatedAt:now});await em.delete(VideoUpload,id);return {id};
       });
+      if('duplicate' in result&&thumbnailId)await this.storage.remove(thumbnailId,'webp').catch(()=>{});
       await this.storage.remove(id,'part').catch(()=>{});return result;
-    }catch(e){await this.db.getRepository(VideoUpload).update({id,userId},{status:'error',error:(e as Error)?.message||'No se pudo procesar el video.',updatedAt:Date.now()}).catch(()=>{});throw e;
+      }catch(error){if(thumbnailId)await this.storage.remove(thumbnailId,'webp').catch(()=>{});throw error;}
+    }catch(e){await this.db.getRepository(VideoUpload).update({id,userId},{status:'error',error:e instanceof BadRequestException?e.message:'No se pudo procesar el video.',updatedAt:Date.now()}).catch(()=>{});throw e;
     }finally{await rm(this.storage.preparedPath(id),{force:true}).catch(()=>{});this.finishing.delete(id);}
+  }
+  async backfillThumbnail(){
+    if(this.finishing.size||this.cleaning)return;
+    const condition={thumbnailId:IsNull(),thumbnailAttempted:false};
+    const video=await this.db.getRepository(Video).findOne({where:condition,order:{createdAt:'ASC',id:'ASC'}});
+    if(!video||this.finishing.size||this.cleaning)return;
+    this.finishing.add(video.id);
+    const thumbnailId=randomUUID();
+    let linked=false;
+    try{
+      await this.storage.init();
+      const created=await this.storage.thumbnail(thumbnailId,this.storage.path(video.id,'mp4'),video.duration);
+      if(created){
+        linked=await this.transaction(async em=>{
+          const result=await em.update(Video,{id:video.id,...condition},{thumbnailId,thumbnailAttempted:true});
+          return result.affected===1;
+        });
+      }else{
+        await this.db.getRepository(Video).update({id:video.id,...condition},{thumbnailAttempted:true});
+      }
+    }finally{
+      if(!linked)await this.storage.remove(thumbnailId,'webp').catch(()=>{});
+      this.finishing.delete(video.id);
+    }
   }
   async disk(){const d=await this.storage.free();const videos=await this.db.getRepository(Video).find({select:{bytes:true}}),uploads=await this.db.getRepository(VideoUpload).find({select:{received:true}});return {...d,videoBytes:videos.reduce((a,v)=>a+v.bytes,0),partialBytes:uploads.reduce((a,v)=>a+v.received,0)};}
   async maintain(){if(this.cleaning||this.finishing.size)return;this.cleaning=true;try{
@@ -108,5 +168,6 @@ export class VideosService implements OnModuleInit,OnModuleDestroy {
       const linked=kind==='webp'?await this.db.getRepository(VideoFolder).existsBy({coverId:id})||await this.db.getRepository(Video).existsBy({thumbnailId:id}):await this.db.getRepository(VideoUpload).existsBy({id})||(kind==='mp4'&&await this.db.getRepository(Video).existsBy({id}));if(!linked)await this.storage.remove(id,kind);
     }
   }finally{this.cleaning=false;}}
+  async folderDownload(folderId:string|null){if(folderId&&!await this.db.getRepository(VideoFolder).existsBy({id:folderId}))throw new NotFoundException('Carpeta no encontrada.');const videos=await this.db.getRepository(Video).find({where:folderId?{folderId}:{folderId:IsNull()},order:{position:'ASC',id:'ASC'}});if(!videos.length)throw new BadRequestException('La carpeta no contiene videos.');const folder=folderId?await this.db.getRepository(VideoFolder).findOneBy({id:folderId}):null;return {name:folder?.name||'Sin carpeta',videos};}
 }
 import { join as resolvePath } from 'node:path';
