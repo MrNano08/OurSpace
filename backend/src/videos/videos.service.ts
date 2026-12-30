@@ -9,7 +9,7 @@ import { User } from '../database/entities';
 import { locked } from '../database/data-source';
 import { VideoCatalog,VideoFolder,Video,VideoProgress,VideoFavorite,VideoUpload } from './entities';
 import { VideoStorage,CHUNK } from './storage';
-type ProcessingJob={userId:string;expires:number;status:'processing'|'available'|'error';id?:string;duplicate?:boolean;error?:string};
+type ProcessingJob={stage?:string;percent?:number;userId:string;expires:number;status:'processing'|'available'|'error';id?:string;duplicate?:boolean;error?:string};
 @Injectable()
 export class VideosService implements OnModuleInit,OnModuleDestroy {
   private timer?:ReturnType<typeof setInterval>;private thumbnailTimer?:ReturnType<typeof setInterval>;private cleaning=false;private finishing=new Set<string>();private logger=new Logger('Videos');
@@ -97,7 +97,7 @@ export class VideosService implements OnModuleInit,OnModuleDestroy {
     for(const [key,job] of this.jobs)if(job.expires<Date.now()&&job.status!=='processing')this.jobs.delete(key);
     const job:ProcessingJob={userId,status:'processing',expires:Infinity};
     this.jobs.set(id,job);
-    void this.finish(id,userId).then(result=>{
+    void this.finish(id,userId,(stage,percent)=>{job.stage=stage;job.percent=percent;}).then(result=>{
       Object.assign(job,result,{status:'available'});
     }).catch(error=>{
       job.status='error';
@@ -109,9 +109,9 @@ export class VideosService implements OnModuleInit,OnModuleDestroy {
     const job=this.jobs.get(id);
     if(!job||job.userId!==userId)throw new NotFoundException('El servidor ya no tiene este proceso. Consulta las subidas pendientes.');
     const {status,id:videoId,duplicate,error}=job;
-    return {status,id:videoId,duplicate,error};
+    return {status,id:videoId,duplicate,error,...(status==='processing'?{stage:job.stage,percent:job.percent}:{})};
   }
-  async finish(id:string,userId:string){
+  async finish(id:string,userId:string,report?:(stage:string,percent?:number)=>void){
     if(this.finishing.size)throw new ConflictException('Hay otro video procesándose. Reintenta en un momento.');this.finishing.add(id);
     try{
       const existing=await this.db.getRepository(Video).findOneBy({id});
@@ -120,10 +120,13 @@ export class VideosService implements OnModuleInit,OnModuleDestroy {
       await this.db.getRepository(VideoUpload).update({id,userId},{status:'processing',error:null,updatedAt:Date.now()});
       try{await stat(this.storage.path(id,'part'));}catch{await rename(this.storage.path(id,'mp4'),this.storage.path(id,'part'));}
       const ext=/\.mkv$/i.test(u.filename)?'mkv':'mp4';
-      const prepared=await this.storage.prepare(id,u.bytes,ext),info=prepared.info;
+      report?.('Analizando archivo');
+      const prepared=await this.storage.prepare(id,u.bytes,ext,report),info=prepared.info;
+      report?.('Generando miniatura');
       const thumbId=randomUUID();
       const thumbnailId=await this.storage.thumbnail(thumbId,prepared.path,info.duration)?thumbId:null;
       try{
+      report?.('Guardando video y original');
       const result=await this.transaction(async em=>{const current=await locked(em,VideoUpload,'u').where('u.id = :id AND u.userId = :userId',{id,userId}).getOne();if(!current)throw new NotFoundException();await this.folder(em,current.folderId);
         const duplicate=await em.findOneBy(Video,{sha256:info.sha256});if(duplicate){await em.delete(VideoUpload,id);return {id:duplicate.id,duplicate:true};}
         await this.storage.preserveOriginal(id,ext,u.bytes);await chmod(prepared.path,0o640);await rename(prepared.path,this.storage.path(id,'mp4'));

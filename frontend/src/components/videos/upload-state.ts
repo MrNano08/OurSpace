@@ -87,12 +87,13 @@ export function startVideoTransfer(catalog:Catalog){
         }
       }
       task.signal.throwIfAborted();
-      editVideoDraft({processing:true,status:'Procesando en el servidor',progress:100});
+      editVideoDraft({processing:true,status:'Preparando video',progress:-1});
       const path='/videos/uploads/'+upload.id;
       await api(path+'/prepare','POST');
       while(!task.signal.aborted){
-        const result=await api<{status:string;error?:string}>(path+'/result');
+        const result=await api<{status:string;stage?:string;percent?:number;error?:string}>(path+'/result');
         task.signal.throwIfAborted();
+        if(result.status==='processing')editVideoDraft({status:result.stage??'Procesando video',progress:result.percent??-1});
         if(result.status==='error')throw new Error(result.error||'No se pudo procesar el video.');
         if(result.status==='available'){
           completed++;
