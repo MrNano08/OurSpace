@@ -8,7 +8,7 @@ export function VideoUploadShortcut(){
   const draft=useVideoDraft();
   if(!draft.busy&&!draft.upload&&!draft.file&&!draft.title&&!draft.description&&!draft.folderSelected)return null;
   return <div className="video-upload-indicator"><button className="secondary" onClick={()=>navigate('videos',{upload:'1'})}>
-    {draft.busy?`${draft.status} · ${Math.floor(draft.progress)} %`:'Abrir subida de video'}
+    {draft.busy?draft.progress<0?draft.status:`${draft.status} · ${Math.floor(draft.progress)} %`:'Abrir subida de video'}
   </button></div>;
 }
 
@@ -26,7 +26,7 @@ export function VideoUpload({catalog,onClose,onCancelled}:{catalog:Catalog;onClo
     <label>Título<input value={title} maxLength={120} required disabled={busy||!!upload} onChange={e=>editVideoDraft({title:e.target.value})}/></label>
     <label>Descripción<textarea value={description} maxLength={5000} disabled={busy||!!upload} onChange={e=>editVideoDraft({description:e.target.value})}/></label>
     <label>Carpeta<select value={folder} disabled={busy||!!upload} onChange={e=>editVideoDraft({folder:e.target.value,folderSelected:true})}><option value="">Sin carpeta</option>{catalog.folders.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}</select></label>
-    <progress aria-label="Progreso de transferencia" max={100} value={progress}/><p role="status">{progress.toFixed(1)} % · {status||'Listo para comenzar'}</p><ErrorText text={error}/>
+    <progress aria-label={processing?status:"Progreso de transferencia"} max={100} value={progress<0?undefined:progress}/><p role="status">{progress>=0&&progress.toFixed(1)+' % · '}{status||'Listo para comenzar'}</p><ErrorText text={error}/>
     <div className="video-actions"><button className="primary" disabled={busy}>{busy?(processing?'Procesando…':'Transfiriendo…'):upload?'Continuar':'Subir video'}</button><button className="secondary" type="button" onClick={onClose}>Minimizar</button>{(upload||busy)&&!processing&&<button className="danger" type="button" onClick={()=>void cancel()}>Cancelar transferencia</button>}{!busy&&!upload&&<button className="text-button" type="button" onClick={discard}>Descartar borrador</button>}</div>
   </form></Modal>;
 }

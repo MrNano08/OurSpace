@@ -193,3 +193,8 @@ Todos los endpoints están bajo `/api/videos` y requieren la sesión existente; 
 Consulta el esquema Zod del controlador para límites y cuerpos exactos. Los identificadores son UUID, las rutas físicas se derivan internamente y no se aceptan del navegador.
 
 Referencias técnicas: [Nginx: X-Accel-Redirect](https://nginx.org/en/docs/http/ngx_http_proxy_module.html), [Nginx: internal, alias y max_ranges](https://nginx.org/en/docs/http/ngx_http_core_module.html), [Node.js: sistema de archivos](https://nodejs.org/api/fs.html).
+
+### Progreso de preparación
+El 100 % de transferencia indica que se recibieron los bytes. Durante la preparación, GET /api/videos/uploads/:id/result devuelve la etapa en `stage` y, cuando está disponible, `percent` (0–99) calculado con el tiempo de salida de FFmpeg. La verificación, la miniatura y el guardado tienen progreso indeterminado.
+
+La recodificación H.264 usa el preset veryfast y hasta cuatro hilos según la CPU disponible. La conversión puede superar 25 minutos. Se interrumpe si durante 10 minutos no aumenta el tiempo de salida, el número de fotogramas ni el tamaño informado por FFmpeg. Se conserva la subida para reintentar.

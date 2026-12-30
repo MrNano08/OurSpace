@@ -2,7 +2,9 @@ import { BadRequestException,Inject,Injectable,ServiceUnavailableException } fro
 import { constants,createReadStream } from 'node:fs';
 import { mkdir,open,statfs,stat,rm,chmod,copyFile } from 'node:fs/promises';
 import { resolve,join } from 'node:path';
-import { execFile } from 'node:child_process';
+import { availableParallelism } from 'node:os';
+import { createInterface } from 'node:readline';
+import { execFile,spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
@@ -26,7 +28,7 @@ export class VideoStorage {
     }catch{await this.remove(id,'webp');throw new BadRequestException('Usa una imagen JPEG, PNG o WebP válida.');}
   }
   preparedPath(id:string){this.path(id,'part');return join(this.root,'media',`.${id}.prepared`);}
-  async prepare(id:string,expectedBytes:number,ext:'mp4'|'mkv'='mp4'){
+  async prepare(id:string,expectedBytes:number,ext:'mp4'|'mkv'='mp4',report?:(stage:string,percent?:number)=>void){
     const input=this.path(id,'part'),source=await this.inspect(id,input,ext);
     if(source.bytes!==expectedBytes)throw new BadRequestException('El tamaño final no coincide.');
     const output=this.preparedPath(id);
@@ -39,22 +41,59 @@ export class VideoStorage {
     if(ext==='mp4'&&!source.faststart&&this.config.VIDEO_FASTSTART==='false')throw new BadRequestException('El MP4 requiere faststart; la preparación automática está desactivada.');
     await rm(output,{force:true});
     await this.space(source.bytes+Math.max(16*1024**2,Math.ceil(source.bytes*.05)));
-    await this.runConvert(input,output,copyVideo,source.audios.map(audio=>audio.codec_name==='aac'));
+    const stage=copyVideo?'Preparando MP4':'Convirtiendo video a H.264';
+    report?.(stage,0);
+    await this.runConvert(input,output,copyVideo,source.audios.map(audio=>audio.codec_name==='aac'),source.duration,percent=>report?.(stage,percent));
+    report?.('Verificando MP4');
     const result=await this.inspect(id,output,'mp4');
     if(!result.faststart||result.video?.codec_name!=='h264'||result.audios.some(a=>a.codec_name!=='aac')||result.audios.length!==source.audios.length||Math.abs(result.duration-source.duration)>.25)throw new BadRequestException('FFmpeg produjo una versión no reproducible o con duración inválida.');
     const handle=await open(output,'r+');try{await handle.sync();}finally{await handle.close();}
     return {info:{duration:result.duration,bytes:result.bytes,sha256:source.sha256},path:output};
   }
-  private async runConvert(input:string,output:string,copyVideo:boolean,copyAudio:boolean[]){
-    const args=['-nostdin','-hide_banner','-loglevel','error','-y','-protocol_whitelist','file','-i',input,'-map','0:V:0','-map','0:a?','-sn','-dn','-map_metadata','0','-threads','1'];
+  private async runConvert(input:string,output:string,copyVideo:boolean,copyAudio:boolean[],duration:number,report:(percent:number)=>void){
+    const args=['-nostdin','-hide_banner','-loglevel','error','-y','-protocol_whitelist','file','-i',input,'-map','0:V:0','-map','0:a?','-sn','-dn','-map_metadata','0','-progress','pipe:1','-nostats'];
     if(copyVideo)args.push('-c:v','copy');
-    else args.push('-c:v','libx264','-profile:v','high','-pix_fmt','yuv420p','-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2');
+    else args.push('-c:v','libx264','-threads:v',String(Math.min(4,availableParallelism())),'-preset','veryfast','-profile:v','high','-pix_fmt','yuv420p','-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2');
     copyAudio.forEach((copy,index)=>{
       args.push(`-c:a:${index}`,copy?'copy':'aac');
       if(!copy)args.push(`-b:a:${index}`,'192k');
     });
     args.push('-movflags','+faststart','-f','mp4',output);
-    try{await exec('ffmpeg',args,{timeout:25*60000,killSignal:'SIGKILL',maxBuffer:1024*1024});}catch(e){await rm(output,{force:true});if((e as NodeJS.ErrnoException).code==='ENOENT')throw new ServiceUnavailableException('Falta ffmpeg en el servidor.');throw new BadRequestException('No se pudo generar una versión MP4 compatible. El original se conserva para reintentar.');}
+    try{
+      await new Promise<void>((resolve,reject)=>{
+        const child=spawn('ffmpeg',args,{stdio:['ignore','pipe','ignore']});
+        let stalled=false,lastTime=-1,lastFrame=0,lastSize=0;
+        // Reset only on forward motion, not repeated FFmpeg heartbeats.
+        const watchdog=setTimeout(()=>{
+          stalled=true;
+          child.kill('SIGKILL');
+        },10*60_000);
+        createInterface({input:child.stdout}).on('line',line=>{
+          const [key,raw]=line.split('=');
+          const value=Number(raw);
+          if(!Number.isFinite(value))return;
+          if(key==='out_time_us'&&value>lastTime){
+            lastTime=value;
+            report(Math.min(99,Math.floor(value/1_000_000/duration*100)));
+          }else if(key==='frame'&&value>lastFrame)lastFrame=value;
+          else if(key==='total_size'&&value>lastSize)lastSize=value;
+          else return;
+          watchdog.refresh();
+        });
+        child.once('error',error=>{clearTimeout(watchdog);reject(error);});
+        child.once('close',code=>{
+          clearTimeout(watchdog);
+          if(stalled)reject(new BadRequestException('FFmpeg lleva 10 minutos sin avanzar. El original se conserva para reintentar.'));
+          else if(code!==0)reject(new Error('FFmpeg failed'));
+          else resolve();
+        });
+      });
+    }catch(e){
+      await rm(output,{force:true});
+      if(e instanceof BadRequestException)throw e;
+      if((e as NodeJS.ErrnoException).code==='ENOENT')throw new ServiceUnavailableException('Falta ffmpeg en el servidor.');
+      throw new BadRequestException('No se pudo generar una versión MP4 compatible. El original se conserva para reintentar.');
+    }
   }
   async inspect(id:string,path=this.path(id,'part'),ext:'mp4'|'mkv'='mp4'){
     const bytes=(await stat(path)).size;let faststart=true;

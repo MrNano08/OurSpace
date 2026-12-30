@@ -77,6 +77,20 @@ test('Faststart automático conserva paquetes, duración, permisos y deduplicaci
 test('Faststart sin espacio conserva exactamente la subida y permite reintentar',async()=>{const u=await start(badStart);await chunk(u.id,badStart);config.VIDEO_RESERVE_BYTES=Number.MAX_SAFE_INTEGER;await post('/uploads/'+u.id+'/finish',{}).expect(400);assert.deepEqual(await readFile(s.storage.path(u.id,'part')),badStart);assert.equal(await db.getRepository(Video).count(),0);config.VIDEO_RESERVE_BYTES=0;await post('/uploads/'+u.id+'/finish',{}).expect(201);});
 test('Faststart recupera una caída tras publicar la copia sin perder el original',async()=>{const u=await start(badStart);await chunk(u.id,badStart);const prepared=await s.storage.prepare(u.id,badStart.length);const {rename}=await import('node:fs/promises');await rename(prepared.path,s.storage.path(u.id,'mp4'));assert.deepEqual(await readFile(s.storage.path(u.id,'part')),badStart);await post('/uploads/'+u.id+'/finish',{}).expect(201);});
 test('Ver juntos desactivado no abre sesiones y mantiene disponible la reproducción normal',async()=>{const id=await upload();assert.equal((await get('')).body.watchTogether,false);await post('/together/join',{videoId:id,clientId:randomUUID(),position:0,paused:true}).expect(404);await get('/'+id+'/file',b).expect(200);});
+
+test('MKV que requiere recodificación informa avance y produce H264',async()=>{
+  const id=randomUUID(),input=s.storage.path(id,'part');
+  await s.storage.init();
+  execFileSync('ffmpeg',['-loglevel','error','-i',join(fixture,'small.mp4'),'-vf','fps=10','-c:v','mpeg4','-an','-f','matroska',input]);
+  const progress:number[]=[];
+  const output=await s.storage.prepare(id,(await stat(input)).size,'mkv',(_,percent)=>{
+    if(percent!==undefined)progress.push(percent);
+  });
+  assert.equal(progress[0],0);
+  assert.ok(progress.some(value=>value>0&&value<100));
+  assert.equal((await s.storage.inspect(id,output.path)).video.codec_name,'h264');
+  assert.ok((await stat(input)).size>0);
+});
 test('Ver juntos exige sesión, origen válido, video existente y membresía propia',async()=>{config.WATCH_TOGETHER_ENABLED='true';const id=await upload(),clientId=randomUUID();const body={videoId:id,clientId,position:0,paused:true};await request(app.getHttpServer()).post('/api/videos/together/join').set('Origin',config.WEB_ORIGIN).send(body).expect(401);await request(app.getHttpServer()).post('/api/videos/together/join').set('Origin','https://other.example').set('Cookie',a).send(body).expect(403);await post('/together/join',{...body,videoId:randomUUID()}).expect(404);const state=(await post('/together/join',body).expect(201)).body;await post('/together/pulse',{sessionId:state.sessionId,clientId,ready:true},b).expect(410);await get('/together/events?sessionId='+state.sessionId+'&clientId='+randomUUID()).expect(410);await post('/together/command',{sessionId:state.sessionId,clientId,seq:1,baseVersion:1,position:NaN,paused:false}).expect(400);const other=await fake(null,'Otro');await post('/together/join',{...body,clientId:randomUUID(),videoId:other.id},b).expect(409);await post('/together/leave',{sessionId:state.sessionId,clientId}).expect(201);});
 
 test('Un fallo de FFmpeg conserva el original y elimina únicamente la salida temporal',async()=>{const {mkdir,chmod}=await import('node:fs/promises');const bin=join(dir,'bin');await mkdir(bin);await writeFile(join(bin,'ffmpeg'),'#!/bin/sh\nexit 42\n');await chmod(join(bin,'ffmpeg'),0o700);const u=await start(badStart);await chunk(u.id,badStart);const old=process.env.PATH;try{process.env.PATH=bin+':'+old;await post('/uploads/'+u.id+'/finish',{}).expect(400);}finally{process.env.PATH=old;}assert.deepEqual(await readFile(s.storage.path(u.id,'part')),badStart);await assert.rejects(stat(s.storage.preparedPath(u.id)));assert.equal(await db.getRepository(Video).count(),0);await post('/uploads/'+u.id+'/finish',{}).expect(201);});
